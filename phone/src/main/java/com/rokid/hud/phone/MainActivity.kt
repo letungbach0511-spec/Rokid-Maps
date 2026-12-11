@@ -249,7 +249,6 @@ class MainActivity : AppCompatActivity() {
         btnNavigate = findViewById(R.id.btnNavigate)
         btnSavePlace = findViewById(R.id.btnSavePlace)
 
-        // Thêm nút dự phòng mở nhanh Google Maps chế độ Xe máy trên điện thoại khi vào hẻm phức tạp
         btnOpenGoogleMaps = Button(this).apply {
             text = "Mở Google Maps ĐT (Xe máy)"
             isAllCaps = false
@@ -325,8 +324,6 @@ class MainActivity : AppCompatActivity() {
         cacheSizeText = findViewById(R.id.cacheSizeText)
         setupCacheSpinner()
     }
-
-    // ── ShopeeFood / External Map Intent Handling ──────────────────────────
 
     private fun handleIncomingNavigationIntent(incomingIntent: Intent?) {
         if (incomingIntent == null || incomingIntent.action != Intent.ACTION_VIEW) return
@@ -414,7 +411,6 @@ class MainActivity : AppCompatActivity() {
 
         val customLabel = Regex("""\(([^)]+)\)""").find(decoded)?.groupValues?.getOrNull(1)?.trim()
 
-        // 1. Ưu tiên tham số đích đến rõ ràng: destination=, daddr=, q=, query=, ll=
         val paramRegex = Regex(
             """(?:destination=|daddr=|query=|q=|ll=|sll=)\s*[+]?(-?\d{1,2}\.\d+)\s*,\s*[+]?(-?\d{1,3}\.\d+)""",
             RegexOption.IGNORE_CASE
@@ -422,20 +418,19 @@ class MainActivity : AppCompatActivity() {
         paramRegex.find(decoded)?.let { match ->
             val lat = match.groupValues[1].toDoubleOrNull()
             val lng = match.groupValues[2].toDoubleOrNull()
-            if (isValidNonZeroCoord(lat, lng)) {
+            if (lat != null && lng != null && isValidNonZeroCoord(lat, lng)) {
                 val label = customLabel?.takeIf { it.isNotBlank() }
-                    ?: String.format("Điểm giao ShopeeFood (%.5f, %.5f)", lat!!, lng!!)
+                    ?: String.format("Điểm giao ShopeeFood (%.5f, %.5f)", lat, lng)
                 return ParsedDestination(lat, lng, label)
             }
         }
 
-        // 2. Loại bỏ cụm tâm khung nhìn /@lat,lng trên link web Google Maps trước khi quét tọa độ đích
         val withoutViewport = decoded.replace(Regex("""/@-?\d{1,2}\.\d+,-?\d{1,3}\.\d+[^/?]*"""), "")
         val anyCoordRegex = Regex("""(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""")
         val coordsWithoutViewport = anyCoordRegex.findAll(withoutViewport).mapNotNull { match ->
             val lat = match.groupValues[1].toDoubleOrNull()
             val lng = match.groupValues[2].toDoubleOrNull()
-            if (isValidNonZeroCoord(lat, lng)) Pair(lat!!, lng!!) else null
+            if (lat != null && lng != null && isValidNonZeroCoord(lat, lng)) Pair(lat, lng) else null
         }.toList()
 
         if (coordsWithoutViewport.isNotEmpty()) {
@@ -445,11 +440,10 @@ class MainActivity : AppCompatActivity() {
             return ParsedDestination(lat, lng, label)
         }
 
-        // 3. Dự phòng cuối: lấy tọa độ bất kỳ trong URI (kể cả sau dấu @)
         val fallbackCoord = anyCoordRegex.findAll(decoded).mapNotNull { match ->
             val lat = match.groupValues[1].toDoubleOrNull()
             val lng = match.groupValues[2].toDoubleOrNull()
-            if (isValidNonZeroCoord(lat, lng)) Pair(lat!!, lng!!) else null
+            if (lat != null && lng != null && isValidNonZeroCoord(lat, lng)) Pair(lat, lng) else null
         }.lastOrNull()
 
         return fallbackCoord?.let { (lat, lng) ->
@@ -462,25 +456,21 @@ class MainActivity : AppCompatActivity() {
     private fun extractTextQueryFromIntent(intent: Intent?): String? {
         val uri = intent?.data ?: return null
         val scheme = uri.scheme?.lowercase() ?: ""
-        if (scheme == "google.navigation") {
+        if (scheme == "google.navigation" || scheme == "geo") {
             val ssp = uri.schemeSpecificPart ?: return null
             val qPart = ssp.substringAfter("q=", "").substringBefore("&").trim()
             return qPart.takeIf { it.isNotBlank() }
         }
-        if (scheme == "geo") {
-            val ssp = uri.schemeSpecificPart ?: return null
-            val qPart = ssp.substringAfter("q=", "").substringBefore("&").trim()
-            return qPart.takeIf { it.isNotBlank() }
-        }
-        for (key in listOf("destination", "daddr", "q", "query")) {
-            val v = uri.getQueryParameter(key)?.trim()
-            if (!v.isNullOrBlank()) return v
+        if (uri.isHierarchical) {
+            for (key in listOf("destination", "daddr", "q", "query")) {
+                val v = uri.getQueryParameter(key)?.trim()
+                if (!v.isNullOrBlank()) return v
+            }
         }
         return null
     }
 
-    private fun isValidNonZeroCoord(lat: Double?, lng: Double?): Boolean {
-        if (lat == null || lng == null) return false
+    private fun isValidNonZeroCoord(lat: Double, lng: Double): Boolean {
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return false
         return lat != 0.0 || lng != 0.0
     }
@@ -521,7 +511,6 @@ class MainActivity : AppCompatActivity() {
         btnNavigate.setOnClickListener { startNavigation() }
         btnSavePlace.setOnClickListener { saveCurrentPlace() }
         btnStopNav.setOnClickListener { stopNavigation() }
-        // Let the steps list scroll inside the outer ScrollView
         navFullStepsList.setOnTouchListener { v, _ ->
             v.parent.requestDisallowInterceptTouchEvent(true)
             false
@@ -686,8 +675,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    // ── Glasses status ─────────────────────────────────────────────────────
-
     private fun updateGlassesStatus() {
         val prefs = getSharedPreferences(PREFS_GLASSES, MODE_PRIVATE)
         val savedName = prefs.getString("glasses_name", null)
@@ -715,8 +702,6 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Tap Start Streaming to begin"
         }
     }
-
-    // ── Search ─────────────────────────────────────────────────────────────
 
     private fun performSearch() {
         val query = searchInput.text.toString().trim()
@@ -750,8 +735,6 @@ class MainActivity : AppCompatActivity() {
             }
         }.start()
     }
-
-    // ── Saved places ───────────────────────────────────────────────────────
 
     private fun toggleSavedPlaces() {
         if (showingSaved && searchResults.visibility == View.VISIBLE) {
@@ -838,8 +821,6 @@ class MainActivity : AppCompatActivity() {
         searchResults.layoutParams = params
     }
 
-    // ── Navigation ─────────────────────────────────────────────────────────
-
     private fun startNavigation() {
         val dest = selectedDest ?: return
         pendingAutoNavDest = null
@@ -910,8 +891,6 @@ class MainActivity : AppCompatActivity() {
         navMapView.invalidate()
     }
 
-    // ── Wi-Fi sharing ──────────────────────────────────────────────────────
-
     private fun updateWifiUi(state: WifiShareManager.State) {
         when (state) {
             WifiShareManager.State.OFF -> {
@@ -956,8 +935,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ── Notification status ────────────────────────────────────────────────
-
     private fun updateNotifStatus() {
         val enabled = isNotificationListenerEnabled()
         if (enabled) {
@@ -972,8 +949,6 @@ class MainActivity : AppCompatActivity() {
             btnNotifAccess.isEnabled = true
         }
     }
-
-    // ── Permissions & streaming ────────────────────────────────────────────
 
     private fun checkPermissionsAndStart() {
         val needed = mutableListOf<String>()
@@ -1043,8 +1018,6 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Not now", null)
             .show()
     }
-
-    // ── Misc ───────────────────────────────────────────────────────────────
 
     private fun openNotificationListenerSettings() {
         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
