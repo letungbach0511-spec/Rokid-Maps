@@ -21,7 +21,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Cho phép gọi sang Google Maps gốc trên điện thoại khi cần soi số nhà/hẻm cụt -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
     </queries>
@@ -34,16 +33,26 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.RokidHud">
 
+        <!-- Giữ MainActivity thuần để hệ thống luôn tạo biểu tượng và nút Mở -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.action.LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
 
-            <!-- 1. Nhận lệnh bấm nút Điều hướng trực tiếp từ ShopeeFood Driver -->
+        <!-- Tách riêng bộ bắt nút Điều hướng ShopeeFood / Google Maps -->
+        <activity-alias
+            android:name=".ShopeeMapHandler"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -52,7 +61,6 @@
                 <data android:scheme="geo" />
             </intent-filter>
 
-            <!-- 2. Nhận link bản đồ dạng maps.google.com -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -62,7 +70,6 @@
                 <data android:host="maps.google.com" />
             </intent-filter>
 
-            <!-- 3. Nhận link bản đồ dạng www.google.com/maps -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -73,7 +80,7 @@
                 <data android:host="google.com" />
                 <data android:pathPrefix="/maps" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <activity
             android:name=".DeviceScanActivity"
