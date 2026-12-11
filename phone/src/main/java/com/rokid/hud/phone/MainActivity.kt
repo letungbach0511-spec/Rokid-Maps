@@ -32,6 +32,7 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Polyline
+import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -52,7 +53,14 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_SHOW_SPEED_LIMIT = "show_speed_limit"
         private const val PREFS_GLASSES = "rokid_glasses"
         private const val PREFS_HUD = "rokid_hud_prefs"
+        private const val EXTRA_ROKID_HANDLED = "rokid_intent_handled"
     }
+
+    private data class ParsedDestination(
+        val lat: Double,
+        val lng: Double,
+        val label: String
+    )
 
     private lateinit var btAudioRouter: BluetoothAudioRouter
 
@@ -74,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var routeInfoText: TextView
     private lateinit var btnNavigate: Button
     private lateinit var btnSavePlace: Button
+    private lateinit var btnOpenGoogleMaps: Button
 
     // Live directions + map (shown only when navigating)
     private lateinit var navStatus: LinearLayout
@@ -122,10 +131,12 @@ class MainActivity : AppCompatActivity() {
     private var searchResultsList: List<SearchResult> = emptyList()
     private var savedPlacesList: List<SavedPlace> = emptyList()
     private var selectedDest: SearchResult? = null
+    private var pendingAutoNavDest: SearchResult? = null
     private var showingSaved = false
     private var currentRouteWaypoints: List<Waypoint> = emptyList()
     private var fullRouteSteps: List<NavigationStep> = emptyList()
 
+    private val autoNavHandler = Handler(Looper.getMainLooper())
     private val navMapHandler = Handler(Looper.getMainLooper())
     private val navMapUpdateRunnable = object : Runnable {
         override fun run() {
@@ -146,6 +157,7 @@ class MainActivity : AppCompatActivity() {
             sendCurrentSettings()
             updateStreamingUi()
             updateCacheSizeText()
+            triggerPendingAutoNavigation(15)
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null; bound = false; streaming = false
@@ -173,22 +185,22 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onNavigationError(message: String) {
             runOnUiThread {
-                Toast.makeText(this@MainActivity, "Navigation error: $message", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, "Lỗi dẫn đường: $message", Toast.LENGTH_LONG).show()
                 btnNavigate.isEnabled = true
-                routeInfoText.text = "Route failed — try again"
+                routeInfoText.text = "Chưa tìm được lộ trình — bấm thử lại"
             }
         }
         override fun onArrived() {
             runOnUiThread {
-                navInstructionText.text = "You have arrived!"
+                navInstructionText.text = "Đã đến điểm giao!"
                 navDistanceText.text = ""
-                speakNavInstruction("You have arrived!", 0.0)
-                Toast.makeText(this@MainActivity, "Arrived at destination!", Toast.LENGTH_SHORT).show()
+                speakNavInstruction("Đã đến điểm giao", 0.0)
+                Toast.makeText(this@MainActivity, "Đã đến điểm giao!", Toast.LENGTH_SHORT).show()
             }
         }
         override fun onRerouting() {
             runOnUiThread {
-                navInstructionText.text = "Recalculating route..."
+                navInstructionText.text = "Đang vẽ lại đường xe máy..."
                 navDistanceText.text = ""
             }
         }
@@ -207,6 +219,16 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         updateGlassesStatus()
         updateNotifStatus()
+
+        if (savedInstanceState == null) {
+            handleIncomingNavigationIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingNavigationIntent(intent)
     }
 
     private fun bindViews() {
@@ -226,6 +248,31 @@ class MainActivity : AppCompatActivity() {
         routeInfoText = findViewById(R.id.routeInfoText)
         btnNavigate = findViewById(R.id.btnNavigate)
         btnSavePlace = findViewById(R.id.btnSavePlace)
+
+        // Thêm nút dự phòng mở nhanh Google Maps chế độ Xe máy trên điện thoại khi vào hẻm phức tạp
+        btnOpenGoogleMaps = Button(this).apply {
+            text = "Mở Google Maps ĐT (Xe máy)"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF1565C0.toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * resources.displayMetrics.density).toInt()
+            }
+            setOnClickListener {
+                val dest = selectedDest
+                if (dest != null) {
+                    openFallbackGoogleMapsTwoWheeler(dest.lat, dest.lng)
+                } else {
+                    Toast.makeText(this@MainActivity, "Chưa có tọa độ điểm đến", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        if (routeCard.orientation == LinearLayout.VERTICAL) {
+            routeCard.addView(btnOpenGoogleMaps)
+        }
 
         navStatus = findViewById(R.id.navStatus)
         navMapView = findViewById(R.id.navMapView)
@@ -277,6 +324,177 @@ class MainActivity : AppCompatActivity() {
         btnClearCache = findViewById(R.id.btnClearCache)
         cacheSizeText = findViewById(R.id.cacheSizeText)
         setupCacheSpinner()
+    }
+
+    // ── ShopeeFood / External Map Intent Handling ──────────────────────────
+
+    private fun handleIncomingNavigationIntent(incomingIntent: Intent?) {
+        if (incomingIntent == null || incomingIntent.action != Intent.ACTION_VIEW) return
+        if (incomingIntent.getBooleanExtra(EXTRA_ROKID_HANDLED, false)) return
+        incomingIntent.putExtra(EXTRA_ROKID_HANDLED, true)
+
+        val parsedCoord = extractShopeeDestination(incomingIntent)
+        if (parsedCoord != null) {
+            Log.i(TAG, "ShopeeFood destination received: ${parsedCoord.lat}, ${parsedCoord.lng}")
+            prepareAndAutoStartNavigation(
+                SearchResult(parsedCoord.label, parsedCoord.lat, parsedCoord.lng)
+            )
+            return
+        }
+
+        val textQuery = extractTextQueryFromIntent(incomingIntent)
+        if (!textQuery.isNullOrBlank()) {
+            searchInput.setText(textQuery)
+            statusText.text = "Đang tìm tọa độ cho: $textQuery"
+            Thread {
+                try {
+                    val results = NominatimClient.search(textQuery)
+                    runOnUiThread {
+                        if (results.isNotEmpty()) {
+                            prepareAndAutoStartNavigation(results.first())
+                        } else {
+                            Toast.makeText(this, "Không tìm thấy địa chỉ: $textQuery", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Lỗi tìm địa chỉ: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun prepareAndAutoStartNavigation(dest: SearchResult) {
+        autoNavHandler.removeCallbacksAndMessages(null)
+        selectedDest = dest
+        showingSaved = false
+        searchResults.visibility = View.GONE
+
+        routeDestText.text = dest.displayName
+        routeCard.visibility = View.VISIBLE
+        btnSavePlace.text = "Save"
+        btnSavePlace.isEnabled = true
+
+        pendingAutoNavDest = dest
+        if (!bound || service == null) {
+            routeInfoText.text = "Đang tự động kết nối kính & bật GPS..."
+            checkPermissionsAndStart()
+        } else {
+            triggerPendingAutoNavigation(15)
+        }
+    }
+
+    private fun triggerPendingAutoNavigation(retriesLeft: Int) {
+        val dest = pendingAutoNavDest ?: return
+        val svc = service
+        if (!bound || svc == null) return
+
+        if (svc.getLastLocation() != null || retriesLeft <= 0) {
+            pendingAutoNavDest = null
+            routeInfoText.text = "Đang tính đường xe máy lên kính..."
+            btnNavigate.isEnabled = false
+            svc.startNavigation(dest.lat, dest.lng)
+        } else {
+            routeInfoText.text = "Đang khóa vị trí GPS (${retriesLeft}s)..."
+            autoNavHandler.postDelayed({
+                triggerPendingAutoNavigation(retriesLeft - 1)
+            }, 1000L)
+        }
+    }
+
+    private fun extractShopeeDestination(intent: Intent?): ParsedDestination? {
+        val rawData = intent?.dataString ?: return null
+        val safeRaw = rawData.replace("%2C", ",", ignoreCase = true).replace("+", " ")
+        val decoded = try {
+            URLDecoder.decode(rawData, "UTF-8")
+        } catch (_: Exception) {
+            safeRaw
+        }
+
+        val customLabel = Regex("""\(([^)]+)\)""").find(decoded)?.groupValues?.getOrNull(1)?.trim()
+
+        // 1. Ưu tiên tham số đích đến rõ ràng: destination=, daddr=, q=, query=, ll=
+        val paramRegex = Regex(
+            """(?:destination=|daddr=|query=|q=|ll=|sll=)\s*[+]?(-?\d{1,2}\.\d+)\s*,\s*[+]?(-?\d{1,3}\.\d+)""",
+            RegexOption.IGNORE_CASE
+        )
+        paramRegex.find(decoded)?.let { match ->
+            val lat = match.groupValues[1].toDoubleOrNull()
+            val lng = match.groupValues[2].toDoubleOrNull()
+            if (isValidNonZeroCoord(lat, lng)) {
+                val label = customLabel?.takeIf { it.isNotBlank() }
+                    ?: String.format("Điểm giao ShopeeFood (%.5f, %.5f)", lat!!, lng!!)
+                return ParsedDestination(lat, lng, label)
+            }
+        }
+
+        // 2. Loại bỏ cụm tâm khung nhìn /@lat,lng trên link web Google Maps trước khi quét tọa độ đích
+        val withoutViewport = decoded.replace(Regex("""/@-?\d{1,2}\.\d+,-?\d{1,3}\.\d+[^/?]*"""), "")
+        val anyCoordRegex = Regex("""(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""")
+        val coordsWithoutViewport = anyCoordRegex.findAll(withoutViewport).mapNotNull { match ->
+            val lat = match.groupValues[1].toDoubleOrNull()
+            val lng = match.groupValues[2].toDoubleOrNull()
+            if (isValidNonZeroCoord(lat, lng)) Pair(lat!!, lng!!) else null
+        }.toList()
+
+        if (coordsWithoutViewport.isNotEmpty()) {
+            val (lat, lng) = coordsWithoutViewport.last()
+            val label = customLabel?.takeIf { it.isNotBlank() }
+                ?: String.format("Điểm giao ShopeeFood (%.5f, %.5f)", lat, lng)
+            return ParsedDestination(lat, lng, label)
+        }
+
+        // 3. Dự phòng cuối: lấy tọa độ bất kỳ trong URI (kể cả sau dấu @)
+        val fallbackCoord = anyCoordRegex.findAll(decoded).mapNotNull { match ->
+            val lat = match.groupValues[1].toDoubleOrNull()
+            val lng = match.groupValues[2].toDoubleOrNull()
+            if (isValidNonZeroCoord(lat, lng)) Pair(lat!!, lng!!) else null
+        }.lastOrNull()
+
+        return fallbackCoord?.let { (lat, lng) ->
+            val label = customLabel?.takeIf { it.isNotBlank() }
+                ?: String.format("Điểm giao ShopeeFood (%.5f, %.5f)", lat, lng)
+            ParsedDestination(lat, lng, label)
+        }
+    }
+
+    private fun extractTextQueryFromIntent(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        val scheme = uri.scheme?.lowercase() ?: ""
+        if (scheme == "google.navigation") {
+            val ssp = uri.schemeSpecificPart ?: return null
+            val qPart = ssp.substringAfter("q=", "").substringBefore("&").trim()
+            return qPart.takeIf { it.isNotBlank() }
+        }
+        if (scheme == "geo") {
+            val ssp = uri.schemeSpecificPart ?: return null
+            val qPart = ssp.substringAfter("q=", "").substringBefore("&").trim()
+            return qPart.takeIf { it.isNotBlank() }
+        }
+        for (key in listOf("destination", "daddr", "q", "query")) {
+            val v = uri.getQueryParameter(key)?.trim()
+            if (!v.isNullOrBlank()) return v
+        }
+        return null
+    }
+
+    private fun isValidNonZeroCoord(lat: Double?, lng: Double?): Boolean {
+        if (lat == null || lng == null) return false
+        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return false
+        return lat != 0.0 || lng != 0.0
+    }
+
+    private fun openFallbackGoogleMapsTwoWheeler(lat: Double, lng: Double) {
+        val uri = Uri.parse("google.navigation:q=$lat,$lng&mode=l")
+        val mapIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.google.android.apps.maps")
+        }
+        try {
+            startActivity(mapIntent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Không tìm thấy ứng dụng Google Maps trên điện thoại", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun setupWifiManager() {
@@ -460,6 +678,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        navMapHandler.removeCallbacksAndMessages(null)
+        autoNavHandler.removeCallbacksAndMessages(null)
         btAudioRouter.release()
         wifiShareManager.release()
         if (bound) { unbindService(connection); bound = false }
@@ -622,11 +842,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun startNavigation() {
         val dest = selectedDest ?: return
+        pendingAutoNavDest = null
+        autoNavHandler.removeCallbacksAndMessages(null)
         if (!bound || service == null) {
             Toast.makeText(this, "Start streaming first", Toast.LENGTH_SHORT).show()
             return
         }
-        routeInfoText.text = "Calculating route..."
+        routeInfoText.text = "Đang tính đường xe máy..."
         btnNavigate.isEnabled = false
         service!!.startNavigation(dest.lat, dest.lng)
     }
@@ -642,6 +864,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopNavigation() {
+        pendingAutoNavDest = null
+        autoNavHandler.removeCallbacksAndMessages(null)
         navMapHandler.removeCallbacks(navMapUpdateRunnable)
         service?.stopNavigation()
         navStatus.visibility = View.GONE
